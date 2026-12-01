@@ -87,9 +87,13 @@ jobs:
           # Janela do Protheus (extract + DELETE usam este MESMO valor, ver janela-protheus.ts).
           # O card 18516 sem filtro é ~39,9k linhas / ~5min e o transporte na frente do
           # Metabase corta em ~300s (3 tentativas falharam em 28/jul). Medido:
-          #   60d → 14,3k linhas / ~190s  ← escolhido (mesma janela que o DELETE já usava)
+          #   60d → 14,3k linhas / ~190s  (jul/2026)
           #   90d → 22,1k linhas / ~266s  (só 34s de margem até o corte — não recomendado)
+          # 01/dez/2026: os MESMOS 60d viraram 23,7k linhas (out + Black Friday) e, com o db 47
+          # disputado no dia 1º, o card 19609 estourou 300s nas 6 tentativas (runs #1864/#1865).
+          # A linha conta, não o dia: 30d = 9,5k linhas (cobre o mês corrente inteiro). Se o
+          # volume crescer de novo, reduzir aqui — o full da manhã corrige o que fica fora.
           # Aumentar reflete deleção/retroativo antigo mais rápido, mas aproxima do timeout;
           # o que fica fora da janela é corrigido pelo full da manhã (sem janela).
-          ETL_PROTHEUS_DIAS: "60"
+          ETL_PROTHEUS_DIAS: "30"
         run: npx tsx fato-pedidos/index.ts
