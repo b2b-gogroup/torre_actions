@@ -54,6 +54,7 @@ export async function fetchMetabaseCard(
 
   return withRetry(
     async () => {
+      const inicio = Date.now();
       const res = await fetch(`${METABASE_URL}/api/card/${cardId}/query/json`, {
         method: "POST",
         headers: {
@@ -80,6 +81,17 @@ export async function fetchMetabaseCard(
         const snippet = JSON.stringify(parsed ?? null).slice(0, 300);
         throw new Error(
           `Metabase card ${cardId}: resposta 200 mas nao e array (${typeof parsed}) — ${snippet}`
+        );
+      }
+
+      // O Metabase corta a query em 300 s e devolve 200 com um array VÁLIDO, só que
+      // parcial (30/nov/2026: card 19609 full voltou 28.001 de ~83k linhas em 300,96 s, e
+      // 76.001 no ETL). Nada no corpo denuncia o corte, então a duração é o único sinal.
+      const segundos = (Date.now() - inicio) / 1000;
+      if (segundos >= 290) {
+        throw new Error(
+          `Metabase card ${cardId}: resposta em ${segundos.toFixed(0)}s, no limite de 300s — ` +
+          `provavelmente cortada (${parsed.length} linhas). Descartada para não apagar dado.`
         );
       }
 
