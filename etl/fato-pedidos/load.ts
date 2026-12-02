@@ -128,6 +128,7 @@ export interface LoadOptions {
   canceladasRJ?: string[];  // NF números canceladas Apice RJ
   abertosFalhou?: string[];  // erp_origem sem leitura de abertos neste run — não apagar os abertos deles
   abertosDetalheFalhou?: string[];  // "erp:pedido" cujo detalhe falhou — não apagar o aberto antigo deles
+  protheusParcial?: boolean;  // réplica do Protheus falhou no extract — não apagar Protheus nesta rodada
   /**
    * Hora de início deste run do ETL — vira o carimbo de chegada em `fato_pedido_carga`.
    * ⚠️ É UM valor para o lote inteiro, de propósito. Usar `now()` por batch daria segundos
@@ -254,7 +255,11 @@ export async function loadBatches(items: FatoPedidoRow[], opts: LoadOptions = {}
       // mas ficou fora do lote buscado.
       const protheusCorteInt = janelaProtheus().corteInt;
 
-      if (diffDelete) {
+      if (opts.protheusParcial) {
+        // Extract veio só com o Data Mart (réplica travou): faltam as NFs de ontem/hoje ou as sem
+        // elo, e apagar aqui sumiria com elas. O UPSERT segue; o próximo run completo limpa.
+        logger.warn(`DELETE fato_pedidos (Protheus/SP/BB) PULADO: réplica do Protheus falhou neste run`);
+      } else if (diffDelete) {
         // Chaves (identidade cross-ERP) que vieram neste run — o que NÃO estiver aqui
         // e estiver no escopo (>= corte, não-tiny) sumiu na origem → apagar.
         const keepKeys = unique
