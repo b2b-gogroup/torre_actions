@@ -70,7 +70,8 @@ const CARDS = {
   //   SELECT count(*) FROM pg_stat_activity
   //    WHERE datname=current_database() AND state='active' AND pid<>pg_backend_pid();
   // 6+ e o número não vale. Use EXPLAIN, que é imune à fila.
-  protheusFat:     19609,  // ← 19605 (que é cópia do 18516) · db 47 Protheus
+  protheusFat:     19609,  // ← 19605 (que é cópia do 18516) · db 47 Protheus · desde 02/dez só ontem+hoje e NF sem elo
+  protheusFatDM:   19905,  // mesmo shape do 19609, lido do Data Mart (db 43) — ver fetchProtheusFat
   protheusPedidos: 19610,  // ← 18661 · db 48 Middleware Hop (ecommerce.*), query idêntica
   // ── Middleware Hop beauty_hub (db 55, schema `so`) — NOVOS, não são cópia de card antigo ──
   // O db 48 (`ecommerce.*`) parou em 09/09/2026 e o middleware migrou para o db 55 (pedidos desde
@@ -200,6 +201,62 @@ async function fetchProtheusFatFatiado(dataInicial: string | null): Promise<Reco
   return rows;
 }
 
+/**
+ * Faturado Protheus = Data Mart (card 19905, db 43, segundos) + réplica (19609) só onde o
+ * Data Mart ainda não serve (02/dez/2026):
+ *  - ONTEM e HOJE vêm da réplica: o elo NF → pedido (`silver.protheus_pedidos_venda`) carrega
+ *    1×/dia ~09h com até D-1, e a NF de hoje pode nem ter chegado ao Data Mart.
+ *  - NF do Data Mart SEM elo (pedido faturado em 2+ NFs: o SC5 guarda só a última) é buscada na
+ *    réplica por (CD, dia) — consulta de 1 dia, barata. Eram 17 NFs em 2026.
+ * A/B 2026 inteiro (02/dez): mesmas NFs, 0 divergência de pedido/CNPJ/frete/desconto/volumes.
+ * Valores vêm do item da NOTA (SD2), não do item do pedido (SC6): onde diferem, o SD2 bate com
+ * o total da NF. Bonificado = CFOP x910 (6 itens de R$ 0-5 mudaram de Venda para Bonificado).
+ */
+async function fetchProtheusFat(dataInicial: string | null): Promise<Record<string, unknown>[]> {
+  const diaBrt = (offset: number) =>
+    new Date(Date.now() - 3 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+  const ontem = diaBrt(-1);
+  const inicio = dataInicial ?? "2026-01-01";
+  const t = (v: unknown) => String(v ?? "").trim();
+
+  const dm = inicio < ontem
+    ? await fetchMetabaseCard(CARDS.protheusFatDM, { data_inicial: inicio, data_final: diaBrt(-2) })
+    : [];
+  const comElo = dm.filter((r) => t(r.pedido_protheus));
+  const semElo = dm.filter((r) => !t(r.pedido_protheus));
+
+  const recentes = await fetchProtheusFatFatiado(inicio > ontem ? inicio : ontem);
+
+  // NF sem elo: uma consulta à réplica por (CD, dia), mantendo só as NFs que faltam.
+  const grupos = new Map<string, Set<string>>();
+  for (const r of semElo) {
+    const k = `${t(r.filial)}|${t(r.data_emissao).slice(0, 10)}`;
+    if (!grupos.has(k)) grupos.set(k, new Set());
+    grupos.get(k)!.add(t(r.numero_nota));
+  }
+  const avulsas: Record<string, unknown>[] = [];
+  for (const [k, nfs] of grupos) {
+    const [cd, dia] = k.split("|");
+    const rows = await fetchMetabaseCard(CARDS.protheusFat, { data_inicial: dia, data_final: dia, cd });
+    const achadas = rows.filter((r) => nfs.has(t(r.numero_nota)));
+    if (new Set(achadas.map((r) => t(r.numero_nota))).size < nfs.size) {
+      logger.warn(`Protheus ${cd} ${dia}: NF sem elo no Data Mart e não achada na réplica (${[...nfs].join(",")})`);
+    }
+    avulsas.push(...achadas);
+  }
+
+  logger.info(
+    `Protheus faturado: ${comElo.length} do Data Mart + ${recentes.length} da réplica (>= ${ontem}) + ` +
+    `${avulsas.length} de ${grupos.size} (CD, dia) sem elo no Data Mart`
+  );
+  // Mesma ordem do card (emissão, NF, produto): o item_sequencia é contado nessa ordem.
+  return [...comElo, ...recentes, ...avulsas].sort((a, b) =>
+    t(a.data_emissao).slice(0, 10).localeCompare(t(b.data_emissao).slice(0, 10)) ||
+    t(a.numero_nota).localeCompare(t(b.numero_nota)) ||
+    t(a.codigo_produto).localeCompare(t(b.codigo_produto))
+  );
+}
+
 /** Executa todas as extrações (Metabase + Tiny API) */
 export async function extractAll(): Promise<ExtractedData> {
   logger.group("Extração");
@@ -224,7 +281,7 @@ export async function extractAll(): Promise<ExtractedData> {
 
   const jobs: { name: SourceName; fn: () => Promise<unknown[]> }[] = [
     { name: "protheusTrat", fn: () => fetchMetabaseCard(CARDS.protheusTrat) },
-    { name: "protheusFat",  fn: () => fetchProtheusFatFatiado(janela.dataInicial) },
+    { name: "protheusFat",  fn: () => fetchProtheusFat(janela.dataInicial) },
     { name: "protheusPedidos", fn: () => fetchMetabaseCard(CARDS.protheusPedidos) },
     { name: "hopPedidos", fn: () => fetchMetabaseCard(CARDS.hopPedidos) },
     { name: "hopTrat", fn: () => fetchMetabaseCard(CARDS.hopTrat) },
