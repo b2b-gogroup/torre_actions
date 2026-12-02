@@ -160,6 +160,8 @@ export interface ExtractedData {
   abertosFalhou: string[];
   /** "erp:numero" de pedidos abertos cujo detalhe falhou — o load preserva o aberto antigo deles. */
   abertosDetalheFalhou: string[];
+  /** Alguma consulta à réplica do Protheus falhou: o load não apaga Protheus nesta rodada. */
+  protheusParcial: boolean;
   // Lookups
   carteiraRCAs: Record<string, string>[];
   // Visão compartilhada por cliente (11/set/2026). NÃO é dono — é co-titular: habilita
@@ -175,43 +177,23 @@ export interface ExtractedData {
 type SourceName = keyof ExtractedData;
 
 /**
- * Faturado Protheus (card 19609) em fatias de 5 dias (02/dez/2026). O db 47 lê ~5 ms por
- * página fora do cache: 30 dias = 9,7k linhas = 128 s com o banco LIVRE, e qualquer fila
- * passava dos 300 s em que o Metabase corta — intradays #1864-#1881 e o full de 02/dez
- * morreram assim, mesmo com a janela de 30d. Fatia pequena fica longe do corte e o retry
- * refaz só ela. Fatias contíguas sem sobreposição; a última vai sem `data_final` (até hoje).
- * O card limita a CTE `nf_pedido` pelo mesmo `data_final` (D2_EMISSAO = F2_EMISSAO em 100%
- * dos itens de 2026). O full começa em 01/jan: não há NF de 1301-1303 antes de 2026.
- */
-async function fetchProtheusFatFatiado(dataInicial: string | null): Promise<Record<string, unknown>[]> {
-  const FATIA_DIAS = 5;
-  const hoje = new Date().toISOString().slice(0, 10);
-  const rows: Record<string, unknown>[] = [];
-  let ini = dataInicial ?? "2026-01-01";
-  while (ini <= hoje) {
-    const prox = new Date(`${ini}T00:00:00Z`);
-    prox.setUTCDate(prox.getUTCDate() + FATIA_DIAS);
-    const proxIso = prox.toISOString().slice(0, 10);
-    const fim = new Date(prox.getTime() - 86_400_000).toISOString().slice(0, 10);
-    const params: Record<string, string> = proxIso > hoje ? { data_inicial: ini } : { data_inicial: ini, data_final: fim };
-    for (const r of await fetchMetabaseCard(CARDS.protheusFat, params)) rows.push(r);
-    ini = proxIso;
-  }
-  logger.info(`Metabase card ${CARDS.protheusFat}: ${rows.length} registros no total das fatias`);
-  return rows;
-}
-
-/**
  * Faturado Protheus = Data Mart (card 19905, db 43, segundos) + réplica (19609) só onde o
  * Data Mart ainda não serve (02/dez/2026):
  *  - ONTEM e HOJE vêm da réplica: o elo NF → pedido (`silver.protheus_pedidos_venda`) carrega
- *    1×/dia ~09h com até D-1, e a NF de hoje pode nem ter chegado ao Data Mart.
+ *    1×/dia ~09h com até D-1, e o Data Mart ingere as NFs em lotes (último ~09h20).
+ * A réplica é RDS com `max_standby_streaming_delay` = 10 min: quando o replay do WAL espera, até
+ * consulta de 400 linhas trava > 300 s. Por isso cada chamada à réplica tem só 2 tentativas e,
+ * se falhar, o ETL SEGUE com o Data Mart e marca `protheusParcial` — o load então não apaga
+ * nada do Protheus nesta rodada (as NFs de hoje já carregadas ficam como estão).
  *  - NF do Data Mart SEM elo (pedido faturado em 2+ NFs: o SC5 guarda só a última) é buscada na
  *    réplica por (CD, dia) — consulta de 1 dia, barata. Eram 17 NFs em 2026.
  * A/B 2026 inteiro (02/dez): mesmas NFs, 0 divergência de pedido/CNPJ/frete/desconto/volumes.
  * Valores vêm do item da NOTA (SD2), não do item do pedido (SC6): onde diferem, o SD2 bate com
  * o total da NF. Bonificado = CFOP x910 (6 itens de R$ 0-5 mudaram de Venda para Bonificado).
  */
+/** true quando alguma consulta à réplica falhou — o load não apaga Protheus (ver load.ts). */
+let protheusParcial = false;
+
 async function fetchProtheusFat(dataInicial: string | null): Promise<Record<string, unknown>[]> {
   const diaBrt = (offset: number) =>
     new Date(Date.now() - 3 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
@@ -225,7 +207,14 @@ async function fetchProtheusFat(dataInicial: string | null): Promise<Record<stri
   const comElo = dm.filter((r) => t(r.pedido_protheus));
   const semElo = dm.filter((r) => !t(r.pedido_protheus));
 
-  const recentes = await fetchProtheusFatFatiado(inicio > ontem ? inicio : ontem);
+  const desdeReplica = inicio > ontem ? inicio : ontem;
+  let recentes: Record<string, unknown>[] = [];
+  try {
+    recentes = await fetchMetabaseCard(CARDS.protheusFat, { data_inicial: desdeReplica }, 2);
+  } catch (e) {
+    protheusParcial = true;
+    logger.warn(`Protheus: réplica falhou para >= ${desdeReplica} — segue só com o Data Mart, sem apagar Protheus (${e})`);
+  }
 
   // NF sem elo: uma consulta à réplica por (CD, dia), mantendo só as NFs que faltam.
   const grupos = new Map<string, Set<string>>();
@@ -237,7 +226,14 @@ async function fetchProtheusFat(dataInicial: string | null): Promise<Record<stri
   const avulsas: Record<string, unknown>[] = [];
   for (const [k, nfs] of grupos) {
     const [cd, dia] = k.split("|");
-    const rows = await fetchMetabaseCard(CARDS.protheusFat, { data_inicial: dia, data_final: dia, cd });
+    let rows: Record<string, unknown>[];
+    try {
+      rows = await fetchMetabaseCard(CARDS.protheusFat, { data_inicial: dia, data_final: dia, cd }, 2);
+    } catch (e) {
+      protheusParcial = true;
+      logger.warn(`Protheus ${cd} ${dia}: réplica falhou para NF sem elo — sem apagar Protheus nesta rodada (${e})`);
+      continue;
+    }
     const achadas = rows.filter((r) => nfs.has(t(r.numero_nota)));
     if (new Set(achadas.map((r) => t(r.numero_nota))).size < nfs.size) {
       logger.warn(`Protheus ${cd} ${dia}: NF sem elo no Data Mart e não achada na réplica (${[...nfs].join(",")})`);
@@ -246,7 +242,7 @@ async function fetchProtheusFat(dataInicial: string | null): Promise<Record<stri
   }
 
   logger.info(
-    `Protheus faturado: ${comElo.length} do Data Mart + ${recentes.length} da réplica (>= ${ontem}) + ` +
+    `Protheus faturado: ${comElo.length} do Data Mart + ${recentes.length} da réplica (>= ${desdeReplica}) + ` +
     `${avulsas.length} de ${grupos.size} (CD, dia) sem elo no Data Mart`
   );
   // Mesma ordem do card (emissão, NF, produto): o item_sequencia é contado nessa ordem.
@@ -594,5 +590,5 @@ export async function extractAll(): Promise<ExtractedData> {
   logger.info(`Extração completa: ${totalRows} registros totais`);
   logger.groupEnd();
 
-  return data as unknown as ExtractedData;
+  return { ...(data as unknown as ExtractedData), protheusParcial };
 }
