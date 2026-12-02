@@ -173,6 +173,33 @@ export interface ExtractedData {
 
 type SourceName = keyof ExtractedData;
 
+/**
+ * Faturado Protheus (card 19609) em fatias de 5 dias (02/dez/2026). O db 47 lê ~5 ms por
+ * página fora do cache: 30 dias = 9,7k linhas = 128 s com o banco LIVRE, e qualquer fila
+ * passava dos 300 s em que o Metabase corta — intradays #1864-#1881 e o full de 02/dez
+ * morreram assim, mesmo com a janela de 30d. Fatia pequena fica longe do corte e o retry
+ * refaz só ela. Fatias contíguas sem sobreposição; a última vai sem `data_final` (até hoje).
+ * O card limita a CTE `nf_pedido` pelo mesmo `data_final` (D2_EMISSAO = F2_EMISSAO em 100%
+ * dos itens de 2026). O full começa em 01/jan: não há NF de 1301-1303 antes de 2026.
+ */
+async function fetchProtheusFatFatiado(dataInicial: string | null): Promise<Record<string, unknown>[]> {
+  const FATIA_DIAS = 5;
+  const hoje = new Date().toISOString().slice(0, 10);
+  const rows: Record<string, unknown>[] = [];
+  let ini = dataInicial ?? "2026-01-01";
+  while (ini <= hoje) {
+    const prox = new Date(`${ini}T00:00:00Z`);
+    prox.setUTCDate(prox.getUTCDate() + FATIA_DIAS);
+    const proxIso = prox.toISOString().slice(0, 10);
+    const fim = new Date(prox.getTime() - 86_400_000).toISOString().slice(0, 10);
+    const params: Record<string, string> = proxIso > hoje ? { data_inicial: ini } : { data_inicial: ini, data_final: fim };
+    for (const r of await fetchMetabaseCard(CARDS.protheusFat, params)) rows.push(r);
+    ini = proxIso;
+  }
+  logger.info(`Metabase card ${CARDS.protheusFat}: ${rows.length} registros no total das fatias`);
+  return rows;
+}
+
 /** Executa todas as extrações (Metabase + Tiny API) */
 export async function extractAll(): Promise<ExtractedData> {
   logger.group("Extração");
@@ -194,11 +221,10 @@ export async function extractAll(): Promise<ExtractedData> {
   } else {
     logger.info("Protheus: sem janela de data (full — espelha 2026 inteiro)");
   }
-  const paramsFat = janela.dataInicial ? { data_inicial: janela.dataInicial } : undefined;
 
   const jobs: { name: SourceName; fn: () => Promise<unknown[]> }[] = [
     { name: "protheusTrat", fn: () => fetchMetabaseCard(CARDS.protheusTrat) },
-    { name: "protheusFat",  fn: () => fetchMetabaseCard(CARDS.protheusFat, paramsFat) },
+    { name: "protheusFat",  fn: () => fetchProtheusFatFatiado(janela.dataInicial) },
     { name: "protheusPedidos", fn: () => fetchMetabaseCard(CARDS.protheusPedidos) },
     { name: "hopPedidos", fn: () => fetchMetabaseCard(CARDS.hopPedidos) },
     { name: "hopTrat", fn: () => fetchMetabaseCard(CARDS.hopTrat) },
