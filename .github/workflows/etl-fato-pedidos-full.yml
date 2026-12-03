@@ -55,20 +55,48 @@ jobs:
     # desligar la.
     if: github.event_name != 'schedule' || vars.ETL_FATO_PEDIDOS_ATIVO == 'true'
 
+    # O `schedule` acima é REDE, não o gatilho principal: desde 18/nov/2026 o cron da Vercel
+    # (/api/cron/etl-pedidos-disparo?modo=full, 09:00 UTC pontual) dispara este workflow por
+    # workflow_dispatch. O schedule do GitHub chega com horas de atraso (06:43, 11:08, 17:28, 22:06…)
+    # e rodava um SEGUNDO full por dia (~25-45 min ocupando o grupo de concorrência). Desde 03/dez/2026
+    # o agendado só roda se NENHUM full tiver terminado com sucesso nas últimas 20 h, ou seja,
+    # quando o disparo da Vercel falhou ou não veio.
+    permissions:
+      actions: read
+      contents: read
+
     steps:
+      - name: Guarda — agendado só roda se o full do dia não rodou
+        id: guarda
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          desde=$(date -u -d '-20 hours' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh run list -R "$GITHUB_REPOSITORY" -w etl-fato-pedidos-full.yml -s success -L 10                 --json createdAt --jq "[.[] | select(.createdAt >= \"$desde\")] | length")
+          echo "fulls com sucesso desde $desde: $n"
+          if [ "$n" -gt 0 ]; then
+            echo "pular=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Full do dia já rodou (disparo da Vercel). Agendado do GitHub pulado."
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.guarda.outputs.pular != 'true'
 
       - uses: actions/setup-node@v4
+        if: steps.guarda.outputs.pular != 'true'
         with:
           node-version: '20'
           cache: 'npm'
           cache-dependency-path: etl/package-lock.json
 
       - name: Install ETL dependencies
+        if: steps.guarda.outputs.pular != 'true'
         working-directory: etl
         run: npm ci
 
       - name: Run ETL fato_pedidos (FULL — detalha todas)
+        if: steps.guarda.outputs.pular != 'true'
         working-directory: etl
         env:
           METABASE_URL: ${{ secrets.METABASE_URL }}
