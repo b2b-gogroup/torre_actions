@@ -62,7 +62,15 @@ concurrency:
 jobs:
   subir:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 225   # 180 + até 45 min esperando a vez na conta do Mercos (fila por conta, 10/dez/2026)
+    # Fila por conta do Mercos (10/dez/2026, fase B3 — docs/projetos/fila-conta-mercos.md no torre_b2b):
+    # o login_mercos pede a vez na conta do MERCOS_EMAIL sozinho (um processo, um login) e espera se outro
+    # robô está nela. Precisa de automacoes/cadastro-rca-mercos/mercos_fila.py ao lado do mercos_login.py.
+    env:
+      ROBO_ID: mercos-fotos-rj
+      MERCOS_PRIORIDADE: "100"
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
     if: github.event_name != 'schedule' || vars.MERCOS_ATIVO == 'true'
     defaults:
       run:
