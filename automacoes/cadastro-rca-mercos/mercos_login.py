@@ -59,6 +59,11 @@ except ModuleNotFoundError:  # pragma: no cover
     # `Page` aqui e so anotacao; onde o Playwright existe, nada muda.
     from typing import Any as Page  # type: ignore[assignment]
 
+try:  # fila por conta (10/dez/2026): há cópias deste arquivo em outros repos sem o mercos_fila.py ao lado
+    import mercos_fila as _fila
+except ImportError:  # pragma: no cover
+    _fila = None
+
 # 16/nov/2026: o Mercos trocou a tela do codigo (classe FormCodigoAutenticacao__inputCodigo___xxx, name="digitos.0..5").
 # Sem casar o novo seletor o robo achava "pediu 2FA: False" e morria em "login nao assentou" (Actions e local).
 # 23/nov/2026: + `maxlength="1"` (as 6 caixinhas, sem depender de classe/nome) -- validado no robo de fotos do
@@ -419,7 +424,14 @@ def login_mercos(page: Page, empresa_id: str, mercos_email: str, mercos_senha: s
     com LOGIN_ESPERA_S entre elas e um codigo novo a cada vez.
     ⚠️ So repete "nao assentou" / empresa que nao trocou. Credencial do Gmail recusada,
     caixa errada e "Mercos nao mandou codigo" NAO melhoram tentando -- sobem na hora.
+
+    🔴 10/dez/2026: antes de logar, pede a VEZ na conta (mercos_fila.py): o Mercos aceita uma sessao
+    por conta e login novo derruba o robo que estava nela. Espera na fila se outro robo esta com a conta.
     """
+    if _fila:
+        _fila.garantir_vez(_fila.conta_do_email(mercos_email))
+    else:
+        print("  [fila] ATENCAO: mercos_fila.py nao esta ao lado do mercos_login.py -- logando SEM fila", flush=True)
     ultimo = None
     for tentativa in range(1, LOGIN_TENTATIVAS + 1):
         if tentativa > 1:
@@ -451,6 +463,15 @@ def _login_mercos_uma_vez(page: Page, empresa_id: str, mercos_email: str, mercos
         page.wait_for_url(lambda url: "login" not in url, timeout=15_000)
     except Exception:
         pass
+    # 05/dez/2026: depois de alguns logins seguidos o Mercos pede reCAPTCHA ("Não sou um robô"). Robô não resolve
+    # captcha: rodando local com o navegador aberto, MERCOS_CAPTCHA_ESPERA_S=180 faz esperar a PESSOA marcar e
+    # clicar em ENTRAR. Sem a variável (Actions/VPS), nada muda.
+    espera_captcha = int(os.environ.get("MERCOS_CAPTCHA_ESPERA_S") or 0)
+    if espera_captcha and "/login" in page.url and page.locator("text=marque a opção").count() > 0:
+        print(f"  [login] reCAPTCHA na tela -- marque 'Não sou um robô' e clique em ENTRAR (espero {espera_captcha}s)", flush=True)
+        fim = time.time() + espera_captcha
+        while time.time() < fim and "/login" in page.url and page.locator(SELETOR_INPUT_CODIGO).count() == 0:
+            time.sleep(1)
     # Tolerante (28/out/2026): esta espera derrubava o login INTEIRO com
     # TimeoutError -- que nao e RuntimeError, entao nem entrava nas tentativas --
     # antes de olhar a tela. Medido 2x seguidas no escritor local com a conta
