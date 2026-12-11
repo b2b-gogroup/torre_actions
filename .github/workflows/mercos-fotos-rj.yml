@@ -37,7 +37,7 @@ name: Mercos RJ — subir fotos de produto
 
 on:
   schedule:
-    - cron: '47 16 * * *'   # 13h47 BRT (UTC-3) -- longe do crédito (20h23) e do fotos ES (14h47, mesma fila `mercos-fotos-italo`)
+    - cron: '17 7 * * *'   # 04h17 BRT (11/dez/2026: madrugada; 30 min depois do fotos ES 03h47, mesma fila `mercos-fotos-italo`)
   workflow_dispatch:
     inputs:
       modo:
@@ -90,10 +90,13 @@ jobs:
       - name: Subir fotos (RJ)
         env:
           PYTHONUNBUFFERED: "1"
-          MERCOS_EMAIL: ${{ secrets.MERCOS_EMAIL }}
-          MERCOS_SENHA: ${{ secrets.MERCOS_SENHA }}
-          GMAIL_USER: ${{ secrets.GMAIL_USER }}
-          GMAIL_SENHA: ${{ secrets.GMAIL_SENHA }}
+          # Conta (11/dez/2026, decisão do Ítalo): italo.costa@ só no notebook dele; robô fora dele usa a b2b@.
+          # A troca liga com a variável FOTOS_CONTA_B2B=true, depois de cadastrar os 4 secrets MERCOS_B2B_EMAIL,
+          # MERCOS_B2B_SENHA, GMAIL_B2B_USER e GMAIL_B2B_SENHA neste repo (os 4 juntos: 2FA lê a caixa da conta que loga).
+          MERCOS_EMAIL: ${{ vars.FOTOS_CONTA_B2B == 'true' && secrets.MERCOS_B2B_EMAIL || secrets.MERCOS_EMAIL }}
+          MERCOS_SENHA: ${{ vars.FOTOS_CONTA_B2B == 'true' && secrets.MERCOS_B2B_SENHA || secrets.MERCOS_SENHA }}
+          GMAIL_USER: ${{ vars.FOTOS_CONTA_B2B == 'true' && secrets.GMAIL_B2B_USER || secrets.GMAIL_USER }}
+          GMAIL_SENHA: ${{ vars.FOTOS_CONTA_B2B == 'true' && secrets.GMAIL_B2B_SENHA || secrets.GMAIL_SENHA }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
