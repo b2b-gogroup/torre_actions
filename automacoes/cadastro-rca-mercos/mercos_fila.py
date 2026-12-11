@@ -157,6 +157,8 @@ def _esperar_vez(conta, robo_id, prioridade):
 def _batimento(conta, info):
     while not info["perdeu"]:
         time.sleep(BATIMENTO_S)
+        if info["perdeu"]:  # devolvida por liberar_vez durante o sono
+            break
         try:
             if not _rpc("fn_mercos_fila_sinal", p_id=info["id"]):
                 info["perdeu"] = True
@@ -211,6 +213,23 @@ def garantir_vez(conta, robo_id=None, prioridade=None):
         _vezes[conta] = info
         threading.Thread(target=_batimento, args=(conta, info), daemon=True).start()
         return info["id"]
+
+
+def liberar_vez(conta, status="ok", erro=None):
+    """Devolve a vez antes de o processo sair (ex.: retrato pede o export e só espera e-mail). Um garantir_vez
+    depois entra na fila de novo. Vez herdada do job não é devolvida aqui (quem devolve é o passo `sair`)."""
+    with _trava:
+        info = _vezes.get(conta)
+        if not info or info["herdado"]:
+            return
+        _vezes.pop(conta)
+        info["perdeu"] = True  # para o batimento
+    if info["id"]:
+        try:
+            _rpc("fn_mercos_fila_sair", p_id=info["id"], p_status=status, p_erro=erro)
+            _log(f"vez devolvida na conta {conta} (id {info['id']}, {status})")
+        except Exception as exc:
+            _log(f"ATENÇÃO: não consegui devolver a vez ({str(exc)[:150]}) — ela expira sozinha em 4 min")
 
 
 # ---------------------------------------------------------------- CLI (workflow com vários passos) ----
