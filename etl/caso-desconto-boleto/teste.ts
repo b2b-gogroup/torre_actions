@@ -46,6 +46,11 @@ caso("Aprovação do Desconto NÃO entra quando tipo = prorrogar", () =>
   assert.equal(etapaEntra(aprovacao, { tipo_alteracao: "prorrogar" }), false));
 caso("Atualização de Boletos entra antes de existir resultado de aprovação", () =>
   assert.equal(etapaEntra(atualizacao, {}), true));
+const responder = { all: [{ op: "is_true", field: "exigir_resposta" }, { op: "eq", field: "vendedor_tipo", value: "rca" }] };
+caso("condição composta all + is_true (Responder cliente, 04/dez)", () => {
+  assert.equal(etapaEntra(responder, { exigir_resposta: true, vendedor_tipo: "rca" }), true);
+  assert.equal(etapaEntra(responder, { vendedor_tipo: "rca" }), false);
+});
 caso("operador desconhecido → erro (falha fechando)", () =>
   assert.throws(() => etapaEntra({ op: "gt", field: "x", value: 1 }, { x: 2 })));
 

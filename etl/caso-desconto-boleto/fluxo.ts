@@ -207,7 +207,8 @@ export async function processar(
   // entram no fluxo de uma vez), e "Aprovação do Desconto" entra porque tipo_alteracao='desconto'.
   const etapas = ref.etapas.filter((e) => etapaEntra(e.inclusion_condition, campos));
   const etapaAtual = etapas[0];
-  if (!etapaAtual || etapaAtual.key !== ETAPA_DADOS) throw new Error(`a 1ª etapa do fluxo não é '${ETAPA_DADOS}'`);
+  // Desde 09/dez/2026 a etapa de dados tem duas versões por vendedor_tipo: RCA e pós-venda (_pos_venda).
+  if (!etapaAtual || !etapaAtual.key.startsWith(ETAPA_DADOS)) throw new Error(`a 1ª etapa do fluxo não é '${ETAPA_DADOS}*'`);
 
   if (!aplicar) {
     preview("CASO", casoAberto

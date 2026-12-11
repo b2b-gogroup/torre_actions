@@ -57,15 +57,22 @@ export function prazoHorasUteis(inicio: Date, horas: number): Date {
 // tipo_alteracao = 'desconto'. Operador desconhecido → ERRO (falha fechando): avaliar
 // errado criaria uma ocorrência com etapas que a tela não criaria.
 
-export type Condicao = { op: string; field: string; value: unknown } | null;
+// Desde 04/dez/2026 o painel usa condição composta (all/any/not) e is_true/nin — mesmo motor de
+// lib/portal-casos/abrir-devolucao.ts.
+export type Condicao = { all?: Condicao[]; any?: Condicao[]; not?: Condicao; op?: string; field?: string; value?: unknown } | null;
 
 export function etapaEntra(cond: Condicao, campos: Record<string, unknown>): boolean {
   if (!cond) return true;
-  const atual = campos[cond.field];
+  if (cond.all) return cond.all.every((x) => etapaEntra(x, campos));
+  if (cond.any) return cond.any.some((x) => etapaEntra(x, campos));
+  if (cond.not) return !etapaEntra(cond.not, campos);
+  const atual = campos[cond.field ?? ""];
   switch (cond.op) {
     case "eq":  return atual === cond.value;
     case "neq": return atual !== cond.value;          // campo ausente ≠ valor → entra
     case "in":  return Array.isArray(cond.value) && cond.value.includes(atual);
+    case "nin": return !(Array.isArray(cond.value) && cond.value.includes(atual));
+    case "is_true": return atual === true;
     default:
       throw new Error(`condição de etapa com operador desconhecido: ${cond.op}`);
   }
