@@ -1,0 +1,56 @@
+name: ETL — BN Cachos (Omie)
+
+# Omie → bn_fato_pedidos (Supabase). Publica em fato_pedidos só se bn_config.publicar = true.
+# Doc no repositório privado: docs/modulos/bn-cachos.md
+
+on:
+  schedule:
+    - cron: "40 11 * * *"   # 08h40 BRT
+    - cron: "40 16 * * *"   # 13h40 BRT
+    - cron: "40 21 * * *"   # 18h40 BRT
+  workflow_dispatch:
+    inputs:
+      inicio:
+        description: "Emissão desde (YYYY-MM-DD). Vazio = 1º dia do mês anterior"
+        required: false
+      fim:
+        description: "Emissão até (YYYY-MM-DD). Vazio = hoje"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: etl-bn-omie
+  cancel-in-progress: false
+
+jobs:
+  etl:
+    if: github.event_name != 'schedule' || vars.ETL_BN_OMIE_ATIVO == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: etl/package-lock.json
+      - working-directory: etl
+        run: npm ci
+      - name: Rodar ETL
+        working-directory: etl
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          OMIE_BN_0001_KEY: ${{ secrets.OMIE_BN_0001_KEY }}
+          OMIE_BN_0001_SECRET: ${{ secrets.OMIE_BN_0001_SECRET }}
+          OMIE_BN_0002_KEY: ${{ secrets.OMIE_BN_0002_KEY }}
+          OMIE_BN_0002_SECRET: ${{ secrets.OMIE_BN_0002_SECRET }}
+          OMIE_BN_0003_KEY: ${{ secrets.OMIE_BN_0003_KEY }}
+          OMIE_BN_0003_SECRET: ${{ secrets.OMIE_BN_0003_SECRET }}
+          OMIE_BN_0005_KEY: ${{ secrets.OMIE_BN_0005_KEY }}
+          OMIE_BN_0005_SECRET: ${{ secrets.OMIE_BN_0005_SECRET }}
+          BN_INICIO: ${{ inputs.inicio }}
+          BN_FIM: ${{ inputs.fim }}
+        run: npm run bn-omie

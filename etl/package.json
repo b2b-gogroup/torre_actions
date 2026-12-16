@@ -5,6 +5,7 @@
   "scripts": {
     "fato-pedidos": "tsx fato-pedidos/index.ts",
     "oportunidades": "tsx oportunidades/index.ts",
+    "bn-omie": "tsx bn-omie/index.ts",
     "mercos-sheets": "tsx mercos-sheets/index.ts",
     "produto-fotos": "tsx produto-fotos/index.ts",
     "produto-fotos-drive": "tsx produto-fotos-drive/index.ts",
